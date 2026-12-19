@@ -36,3 +36,34 @@ def test_model_is_calibrated_and_better_than_chance():
     audit = fairness_audit(te, p)
     assert set(audit.attribute) == {"income_quintile", "age_band"}
     assert (audit.auc > 0.6).all()
+
+
+def test_monthly_monitor_alerts_on_group_miscalibration():
+    import pandas as pd
+
+    from noshow.model import monthly_calibration_monitor
+    rng = np.random.default_rng(0)
+    n = 4000
+    df = pd.DataFrame({"appointment_date": pd.Timestamp("2026-01-01") + pd.to_timedelta(rng.integers(0, 59, n), unit="D"),
+                       "income_quintile": rng.integers(1, 3, n)})
+    true_p = np.where(df.income_quintile == 1, 0.30, 0.15)
+    df["no_show"] = rng.binomial(1, true_p)
+    good = monthly_calibration_monitor(df, true_p)
+    assert list(good.month) == ["2026-01", "2026-02"] and not good.alert.any()
+    biased = monthly_calibration_monitor(df, np.full(n, 0.22))   # one score for everyone: group 1 under-estimated
+    assert biased.alert.all() and (biased.worst_gap.abs() > 0.05).all()
+
+
+def test_paired_uplift_ci():
+    import pandas as pd
+
+    from noshow.cli import paired_uplift_ci
+    sims = pd.DataFrame({"session": np.repeat(np.arange(500), 2), "policy": ["a", "b"] * 500,
+                         "value": np.ravel([[10.0 + i % 3, 5.0] for i in range(500)])})
+    r = paired_uplift_ci(sims, "a", "b")
+    assert r["ci95"][0] <= r["mean"] <= r["ci95"][1] and r["mean"] > 5 and r["share_of_sessions_better"] == 1.0
+
+
+def test_ece_handles_constant_scores():
+    y = np.array([0, 0, 0, 1])
+    assert abs(ece(y, np.full(4, 0.5)) - 0.25) < 1e-12

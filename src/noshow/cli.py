@@ -9,7 +9,8 @@ import numpy as np
 import pandas as pd
 
 from .data import generate
-from .model import FEATURES, choose_overbook, fairness_audit, fit, group_calibration_gap, metrics, prepare
+from .model import (FEATURES, choose_overbook, fairness_audit, fit, group_calibration_gap, metrics,
+                    monthly_calibration_monitor, prepare)
 
 
 def simulate_sessions(test: pd.DataFrame, p: np.ndarray, capacity: int, value_seen: float, overtime_cost: float,
@@ -27,9 +28,22 @@ def simulate_sessions(test: pd.DataFrame, p: np.ndarray, capacity: int, value_se
             group = np.concatenate([base, wait[:k]])
             shows = int((1 - y[group]).sum())
             seen, over = min(shows, capacity), max(shows - capacity, 0)
-            rows.append({"policy": name, "extra_booked": k, "seen": seen, "idle_slots": capacity - seen, "overtime_patients": over,
+            rows.append({"session": s, "policy": name, "extra_booked": k, "seen": seen, "idle_slots": capacity - seen, "overtime_patients": over,
                          "value": seen * value_seen - over * overtime_cost})
     return pd.DataFrame(rows)
+
+
+def paired_uplift_ci(sims: pd.DataFrame, policy: str, baseline: str, col: str = "value", n_boot: int = 2000,
+                     seed: int = 0) -> dict:
+    """Mean per-session difference (policy - baseline) with a 95% bootstrap interval. Both policies are run on
+    the same simulated sessions, so resampling session-level differences removes the shared noise."""
+    wide = sims.pivot(index="session", columns="policy", values=col)
+    diff = (wide[policy] - wide[baseline]).to_numpy()
+    rng = np.random.default_rng(seed)
+    boots = diff[rng.integers(0, len(diff), (n_boot, len(diff)))].mean(1)
+    lo, hi = np.quantile(boots, [0.025, 0.975])
+    return {"mean": round(float(diff.mean()), 2), "ci95": [round(float(lo), 2), round(float(hi), 2)],
+            "share_of_sessions_better": round(float((diff > 0).mean()), 3), "share_worse": round(float((diff < 0).mean()), 3)}
 
 
 def main(argv=None):
@@ -69,11 +83,17 @@ def main(argv=None):
             "with_area_income": group_calibration_gap(test, p_area),
             "auc_with_area_income": round(float(metrics(test.no_show, p_area)["auc"]), 4)},
         "policies_per_session": pol.reset_index().to_dict(orient="records"),
+        "value_uplift_per_session": {
+            "model_vs_no_overbooking": paired_uplift_ci(sims, "model_based", "no_overbooking"),
+            "model_vs_flat_plus_2": paired_uplift_ci(sims, "model_based", "flat_plus_2")},
         "extra_visits_per_1000_sessions_vs_none": round(float((pol.loc["model_based", "patients_seen"] - pol.loc["no_overbooking", "patients_seen"]) * 1000), 0),
     }
     out = Path(a.out)
     out.mkdir(exist_ok=True)
     audit.to_csv(out / "fairness_audit.csv", index=False)
+    monitor = monthly_calibration_monitor(test, p)
+    monitor.to_csv(out / "monthly_calibration_monitor.csv", index=False)
+    report["monthly_calibration_monitor"] = monitor.to_dict(orient="records")
     (out / "report.json").write_text(json.dumps(report, indent=2, default=float))
     print(json.dumps(report, indent=2, default=float))
     print("\nFairness audit (top 15% flagged):\n", audit.to_string(index=False))

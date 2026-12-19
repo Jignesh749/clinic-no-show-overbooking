@@ -34,6 +34,15 @@ Missed appointments waste roughly one slot in six in outpatient clinics, while p
 
 That's **2,260 more patients seen per 1,000 sessions** than not overbooking, with overtime held to about one extra patient every three sessions. The model books more extras when the session is full of high-risk appointments and fewer when it isn't.
 
+**Is the gain real?** All three policies run on the same 3,000 sessions, so the per-session differences are paired and bootstrapped (95% interval):
+
+| Comparison | Value / session | 95% CI | Sessions better / worse |
+|---|---|---|---|
+| Model-based vs no overbooking | +$197 | $189 to $205 | 86% / 13% |
+| Model-based vs flat +2 | **+$37** | **$31 to $43** | 56% / 21% |
+
+The edge over a flat +2 rule is small but clearly above zero. It is an average, though: in about one session in five the model's choice does worse than +2, usually because it booked an extra patient into a session where everyone turned up.
+
 **Fairness finding: "fairness through unawareness" isn't enough.** Leaving income out of the model doesn't make it fair. Because no-shows are genuinely higher in low-income areas (transport, shift work), the model **under-estimates risk in quintile 1** by 6.2 points and over-estimates it in quintile 5:
 
 | Income quintile | 1 (lowest) | 2 | 3 | 4 | 5 |
@@ -42,6 +51,18 @@ That's **2,260 more patients seen per 1,000 sessions** than not overbooking, wit
 | Predicted − observed, with area income | −0.020 | +0.008 | −0.003 | +0.007 | −0.002 |
 
 Adding area income cuts the gap from 6.2 to 2.0 points (AUC 0.706 → 0.712). Whether to use it is a governance decision, not a modelling one. The safe pattern documented here: use the risk score to **offer support** (a reminder call, transit info, a time change), never to give someone a worse appointment, and monitor group calibration every month. Full table: `reports/fairness_audit.csv`.
+
+**Monthly calibration monitor** (`reports/monthly_calibration_monitor.csv`). Each month it checks overall ECE and the predicted-minus-observed gap per income quintile, and alerts when any quintile with at least 200 appointments is off by more than 5 points:
+
+| Month | Appointments | Overall ECE | Worst quintile | Gap | Alert |
+|---|---|---|---|---|---|
+| 2026-04 | 2,476 | 0.017 | 1 | −0.088 | **yes** |
+| 2026-05 | 3,173 | 0.018 | 1 | −0.056 | **yes** |
+| 2026-06 | 3,067 | 0.015 | 5 | +0.050 | no |
+| 2026-07 | 3,113 | 0.016 | 5 | +0.068 | **yes** |
+| 2026-08 | 2,753 | 0.017 | 1 | −0.086 | **yes** |
+
+Overall calibration looks fine every month (ECE ≤ 0.018), so a dashboard that tracks only overall ECE would never flag anything. The per-group check alerts in 4 of 5 months. The group check is what catches the problem.
 
 Note: the boosted model was already well calibrated before isotonic calibration (ECE 0.005). The calibration step is kept as a safeguard, and the check is what matters.
 
@@ -55,4 +76,4 @@ pytest -q
 
 ## Tech
 
-Python · scikit-learn (HistGradientBoosting, isotonic calibration) · exact Poisson-binomial convolution · fairness metrics · pytest · GitHub Actions
+Python · scikit-learn (HistGradientBoosting, isotonic calibration) · exact Poisson-binomial convolution · paired bootstrap · fairness metrics and monthly group-calibration monitoring · pytest · GitHub Actions

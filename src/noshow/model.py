@@ -37,6 +37,8 @@ def calibration_table(y, p, bins: int = 10) -> pd.DataFrame:
 
 def ece(y, p, bins: int = 10) -> float:
     t = calibration_table(y, p, bins)
+    if t.n.sum() == 0:  # constant scores cannot be split into quantile bins: treat them as one bin
+        return float(abs(np.mean(p) - np.mean(y)))
     return float((t.n * (t.predicted - t.observed).abs()).sum() / t.n.sum())
 
 
@@ -58,6 +60,25 @@ def fairness_audit(df: pd.DataFrame, p: np.ndarray, flag_rate: float = 0.15) -> 
                          "tpr": x.loc[x.no_show == 1, "flagged"].mean(), "fpr": x.loc[x.no_show == 0, "flagged"].mean(),
                          "auc": roc_auc_score(x.no_show, x.p) if x.no_show.nunique() > 1 else np.nan})
     return pd.DataFrame(rows).round(3)
+
+
+def monthly_calibration_monitor(df: pd.DataFrame, p: np.ndarray, date_col: str = "appointment_date",
+                                group_col: str = "income_quintile", tol: float = 0.05, min_group: int = 200) -> pd.DataFrame:
+    """The monthly check a deployed no-show model needs: overall calibration plus the predicted-minus-observed
+    gap for each audit group. A month alerts when any group with at least `min_group` appointments is off by
+    more than `tol` (5 points by default), the size of error that would change who gets a reminder call."""
+    d = df.assign(p=p, month=df[date_col].dt.to_period("M").astype(str))
+    rows = []
+    for month, x in d.groupby("month"):
+        g = x.groupby(group_col).agg(pred=("p", "mean"), obs=("no_show", "mean"), n=("p", "size"))
+        g = g[g.n >= min_group]
+        gap = (g.pred - g.obs)
+        worst = gap.abs().idxmax() if len(gap) else None
+        rows.append({"month": month, "n": len(x), "observed_no_show": round(float(x.no_show.mean()), 3),
+                     "mean_predicted": round(float(x.p.mean()), 3), "ece": round(ece(x.no_show.to_numpy(), x.p.to_numpy()), 3),
+                     "worst_group": worst, "worst_gap": round(float(gap[worst]), 3) if worst is not None else np.nan,
+                     "alert": bool(worst is not None and abs(gap[worst]) > tol)})
+    return pd.DataFrame(rows)
 
 
 # ---------------------------------------------------------------- overbooking
