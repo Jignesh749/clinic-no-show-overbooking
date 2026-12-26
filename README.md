@@ -43,6 +43,17 @@ That's **2,260 more patients seen per 1,000 sessions** than not overbooking, wit
 
 The edge over a flat +2 rule is small but clearly above zero. It is an average, though: in about one session in five the model's choice does worse than +2, usually because it booked an extra patient into a session where everyone turned up.
 
+**Capping the risk of running late.** Maximising expected value lets a quarter of sessions run over capacity. Clinic managers usually think in "how often do we run late", so the policy now takes an optional chance constraint: add a waitlist patient only if the exact Poisson-binomial probability of more shows than slots stays at or below a cap.
+
+| Policy | Extra booked | Patients seen | Sessions that run over: predicted | observed | Value / session | vs flat +2 (95% CI) | Sessions worse than +2 |
+|---|---|---|---|---|---|---|---|
+| Flat +2 | 2 | 18.18 | 9.6% | 9.8% | $2,158 | – | – |
+| Model, overtime risk ≤ 10% | 1.6 | 17.92 | 5.4% | 6.3% | $2,135 | −$23 (−$26 to −$20) | 30% |
+| **Model, overtime risk ≤ 20%** | 2.4 | 18.42 | 12.9% | 12.6% | $2,176 | **+$19 ($16 to $22)** | **8%** |
+| Model, expected value only | 3.2 | 18.90 | 25.3% | 24.6% | $2,195 | +$37 ($31 to $43) | 21% |
+
+Two things come out of this. First, the predicted overtime rates match what happens in simulation to within a point, which is the real test of the calibrated probabilities: the risk number can be trusted as a setting. Second, the 20% cap keeps about half of the model's gain over +2 while halving how often the clinic runs late and cutting the sessions where it does worse than +2 from 21% to 8%. The 10% cap runs late less often than +2 but sees fewer patients, so it only makes sense where overtime is much costlier than $200 a patient. Which cap to use is a clinic decision; the code makes it one explicit number.
+
 **Fairness finding: "fairness through unawareness" isn't enough.** Leaving income out of the model doesn't make it fair. Because no-shows are genuinely higher in low-income areas (transport, shift work), the model **under-estimates risk in quintile 1** by 6.2 points and over-estimates it in quintile 5:
 
 | Income quintile | 1 (lowest) | 2 | 3 | 4 | 5 |
@@ -76,4 +87,4 @@ pytest -q
 
 ## Tech
 
-Python · scikit-learn (HistGradientBoosting, isotonic calibration) · exact Poisson-binomial convolution · paired bootstrap · fairness metrics and monthly group-calibration monitoring · pytest · GitHub Actions
+Python · scikit-learn (HistGradientBoosting, isotonic calibration) · exact Poisson-binomial convolution · chance-constrained overbooking · paired bootstrap · fairness metrics and monthly group-calibration monitoring · pytest · GitHub Actions
