@@ -67,3 +67,21 @@ def test_paired_uplift_ci():
 def test_ece_handles_constant_scores():
     y = np.array([0, 0, 0, 1])
     assert abs(ece(y, np.full(4, 0.5)) - 0.25) < 1e-12
+
+
+def test_overtime_probability_matches_binomial_tail():
+    from noshow.model import overtime_probability
+    assert abs(overtime_probability(np.full(22, 0.8), 20) - binom.sf(20, 22, 0.8)) < 1e-12
+    assert overtime_probability(np.full(20, 1.0), 20) == 0.0
+
+
+def test_overtime_cap_limits_risk_and_never_books_more_than_unconstrained():
+    from noshow.model import overtime_probability
+    rng = np.random.default_rng(1)
+    for _ in range(50):
+        base, wait = rng.uniform(0.6, 0.95, 20), rng.uniform(0.6, 0.95, 6)
+        free = choose_overbook(base, wait, 20, 120, 200)
+        for cap in (0.05, 0.1, 0.2):
+            k = choose_overbook(base, wait, 20, 120, 200, max_overtime_prob=cap)
+            assert k <= free
+            assert k == 0 or overtime_probability(np.concatenate([base, wait[:k]]), 20) <= cap

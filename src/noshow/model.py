@@ -96,12 +96,24 @@ def expected_value(p_show: np.ndarray, capacity: int, value_seen: float, overtim
     return float((dist * (np.minimum(k, capacity) * value_seen - np.maximum(k - capacity, 0) * overtime_cost)).sum())
 
 
+def overtime_probability(p_show: np.ndarray, capacity: int) -> float:
+    """P(more patients show up than there are slots), from the exact Poisson-binomial distribution."""
+    return float(show_distribution(p_show)[capacity + 1:].sum())
+
+
 def choose_overbook(base_p_show: np.ndarray, waitlist_p_show: np.ndarray, capacity: int, value_seen: float,
-                    overtime_cost: float, max_extra: int = 6) -> int:
-    """Add waitlist patients one at a time while the expected value of the session rises."""
+                    overtime_cost: float, max_extra: int = 6, max_overtime_prob: float | None = None) -> int:
+    """Add waitlist patients one at a time while the expected value of the session rises.
+
+    With `max_overtime_prob` set, a booking level is only allowed if the chance that the session runs over
+    capacity stays at or below that limit (a chance constraint). Clinics often care more about "how often does
+    the clinic run late" than about the average, and this turns that into an explicit, auditable setting."""
     best_k, best_v = 0, expected_value(base_p_show, capacity, value_seen, overtime_cost)
     for k in range(1, max_extra + 1):
-        v = expected_value(np.concatenate([base_p_show, waitlist_p_show[:k]]), capacity, value_seen, overtime_cost)
+        p_show = np.concatenate([base_p_show, waitlist_p_show[:k]])
+        if max_overtime_prob is not None and overtime_probability(p_show, capacity) > max_overtime_prob:
+            break  # adding more patients only raises the overtime risk further
+        v = expected_value(p_show, capacity, value_seen, overtime_cost)
         if v > best_v:
             best_k, best_v = k, v
     return best_k

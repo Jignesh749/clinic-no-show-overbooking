@@ -9,12 +9,15 @@ import numpy as np
 import pandas as pd
 
 from .data import generate
-from .model import (FEATURES, choose_overbook, fairness_audit, fit, group_calibration_gap, metrics,
+from .model import (FEATURES, choose_overbook, overtime_probability, fairness_audit, fit, group_calibration_gap, metrics,
                     monthly_calibration_monitor, prepare)
 
 
+RISK_CAPS = (0.10, 0.20)   # chance-constrained variants: P(session runs over capacity) <= cap
+
+
 def simulate_sessions(test: pd.DataFrame, p: np.ndarray, capacity: int, value_seen: float, overtime_cost: float,
-                      n_sessions: int, seed: int = 0) -> pd.DataFrame:
+                      n_sessions: int, seed: int = 0, risk_caps=RISK_CAPS) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     idx = np.arange(len(test))
     y = test.no_show.to_numpy()
@@ -24,12 +27,16 @@ def simulate_sessions(test: pd.DataFrame, p: np.ndarray, capacity: int, value_se
         base, wait = booked[:capacity], booked[capacity:]
         extras = {"no_overbooking": 0, "flat_plus_2": 2,
                   "model_based": choose_overbook(1 - p[base], 1 - p[wait], capacity, value_seen, overtime_cost)}
+        for cap in risk_caps:
+            extras[f"model_overtime_cap_{int(cap * 100)}pct"] = choose_overbook(
+                1 - p[base], 1 - p[wait], capacity, value_seen, overtime_cost, max_overtime_prob=cap)
         for name, k in extras.items():
             group = np.concatenate([base, wait[:k]])
             shows = int((1 - y[group]).sum())
             seen, over = min(shows, capacity), max(shows - capacity, 0)
             rows.append({"session": s, "policy": name, "extra_booked": k, "seen": seen, "idle_slots": capacity - seen, "overtime_patients": over,
-                         "value": seen * value_seen - over * overtime_cost})
+                         "value": seen * value_seen - over * overtime_cost,
+                         "predicted_overtime_prob": overtime_probability(1 - p[group], capacity), "ran_over": over > 0})
     return pd.DataFrame(rows)
 
 
@@ -70,7 +77,10 @@ def main(argv=None):
     sims = simulate_sessions(test, p, a.capacity, a.value_seen, a.overtime_cost, a.sessions)
     pol = sims.groupby("policy").agg(avg_extra_booked=("extra_booked", "mean"), patients_seen=("seen", "mean"),
                                      idle_slots=("idle_slots", "mean"), overtime_patients=("overtime_patients", "mean"),
-                                     value_per_session=("value", "mean")).round(2).loc[["no_overbooking", "flat_plus_2", "model_based"]]
+                                     value_per_session=("value", "mean"),
+                                     predicted_overtime_rate=("predicted_overtime_prob", "mean"),
+                                     observed_overtime_rate=("ran_over", "mean")).round(3)
+    pol = pol.loc[["no_overbooking", "flat_plus_2", "model_based"] + [f"model_overtime_cap_{int(c * 100)}pct" for c in RISK_CAPS]]
     audit = fairness_audit(test, p)
     with_area = FEATURES + ["income_quintile"]
     p_area = fit(train, calibrate=False, features=with_area).predict_proba(test[with_area])[:, 1]
@@ -85,7 +95,9 @@ def main(argv=None):
         "policies_per_session": pol.reset_index().to_dict(orient="records"),
         "value_uplift_per_session": {
             "model_vs_no_overbooking": paired_uplift_ci(sims, "model_based", "no_overbooking"),
-            "model_vs_flat_plus_2": paired_uplift_ci(sims, "model_based", "flat_plus_2")},
+            "model_vs_flat_plus_2": paired_uplift_ci(sims, "model_based", "flat_plus_2"),
+            **{f"{c}_vs_flat_plus_2": paired_uplift_ci(sims, c, "flat_plus_2")
+               for c in (f"model_overtime_cap_{int(r * 100)}pct" for r in RISK_CAPS)}},
         "extra_visits_per_1000_sessions_vs_none": round(float((pol.loc["model_based", "patients_seen"] - pol.loc["no_overbooking", "patients_seen"]) * 1000), 0),
     }
     out = Path(a.out)
